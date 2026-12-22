@@ -7,6 +7,8 @@ env/
 .env
 .env.*
 *.env
+# El ejemplo sí se sube: no tiene secretos y explica qué variables hacen falta
+!.env.example
 
 # === BASE DE DATOS LOCAL ===
 db.sqlite3

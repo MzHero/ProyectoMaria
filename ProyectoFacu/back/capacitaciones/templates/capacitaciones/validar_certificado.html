@@ -1,0 +1,32 @@
+{% extends 'capacitaciones/base.html' %}
+{% comment %}
+  PLANTILLA PROVISORIA DEL BACK.
+  Para rediseñarla, creá front/templates/capacitaciones/validar_certificado.html:
+  Django usa esa en lugar de esta. Variables disponibles en back/backend.md.
+{% endcomment %}
+
+{% block content %}
+<div class="container py-5" style="max-width: 640px;">
+    <h1 class="h3 fw-bold mb-4">Validar certificado</h1>
+
+    <form method="get" action="{% url 'buscar_certificado' %}" class="d-flex gap-2 mb-4">
+        <label for="codigo" class="visually-hidden">Código de validación</label>
+        <input type="text" id="codigo" name="codigo" value="{{ codigo }}" class="form-control"
+               placeholder="Código de validación" required>
+        <button type="submit" class="btn btn-dark">Validar</button>
+    </form>
+
+    {% if certificado %}
+        <div class="alert alert-success">
+            <p class="fw-bold mb-2">Certificado válido</p>
+            <p class="mb-1"><strong>{{ certificado.nombre_completo }}</strong>{% if certificado.dni_parcial %} · DNI {{ certificado.dni_parcial }}{% endif %}</p>
+            <p class="mb-1">Aprobó la capacitación <strong>{{ certificado.curso_titulo }}</strong></p>
+            <p class="mb-0">Emitido el {{ certificado.fecha_emision|date:"j \d\e F \d\e Y" }} · Código {{ certificado.codigo_validacion }}</p>
+        </div>
+    {% elif buscado %}
+        <div class="alert alert-danger">
+            No existe ningún certificado con el código <strong>{{ codigo }}</strong>. Revisá que esté bien escrito.
+        </div>
+    {% endif %}
+</div>
+{% endblock %}

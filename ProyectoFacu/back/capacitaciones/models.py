@@ -1,6 +1,8 @@
-from django.db import models
-from django.contrib.auth.models import User
 import re
+import secrets
+
+from django.contrib.auth.models import User
+from django.db import models
 
 class Empresa(models.Model):
     nombre = models.CharField(max_length=150)
@@ -20,6 +22,9 @@ class PerfilUsuario(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='perfil')
     rol = models.CharField(max_length=20, choices=ROLES, default='alumno')
     empresa = models.ForeignKey(Empresa, on_delete=models.SET_NULL, null=True, blank=True, related_name='empleados')
+    # Se pide al registrarse; puede faltar en usuarios creados desde el admin
+    dni = models.CharField('DNI', max_length=8, blank=True, help_text='Solo números, sin puntos.')
+    telefono = models.CharField('Teléfono', max_length=30, blank=True)
 
     def __str__(self):
         return f"{self.user.username} ({self.rol})"
@@ -53,6 +58,23 @@ class Leccion(models.Model):
         pattern = r'(?:v=|\/)([0-9A-Za-z_-]{11}).*'
         match = re.search(pattern, self.url_video)
         return match.group(1) if match else None
+
+
+class ProgresoLeccion(models.Model):
+    """Una clase que el alumno completó. El examen se habilita cuando completó todas."""
+    usuario = models.ForeignKey(User, on_delete=models.CASCADE, related_name='progresos')
+    leccion = models.ForeignKey(Leccion, on_delete=models.CASCADE, related_name='progresos')
+    completada_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Lección completada'
+        verbose_name_plural = 'Lecciones completadas'
+        constraints = [
+            models.UniqueConstraint(fields=['usuario', 'leccion'], name='progreso_unico_por_leccion'),
+        ]
+
+    def __str__(self):
+        return f"{self.usuario} - {self.leccion}"
 
 class Examen(models.Model):
     curso = models.OneToOneField(Curso, on_delete=models.CASCADE, related_name='examen')
@@ -107,6 +129,20 @@ class CodigoB2B(models.Model):
     def __str__(self):
         return f"{self.codigo} - {self.empresa.nombre}"
 
+    @staticmethod
+    def normalizar(codigo):
+        """Los códigos se guardan y se buscan sin espacios y en mayúscula."""
+        return (codigo or '').strip().upper()
+
+    def clean(self):
+        # Se normaliza antes de validar que sea único, para que el admin
+        # avise si ya existe el mismo código escrito en minúscula.
+        self.codigo = self.normalizar(self.codigo)
+
+    def save(self, *args, **kwargs):
+        self.codigo = self.normalizar(self.codigo)
+        super().save(*args, **kwargs)
+
 class Inscripcion(models.Model):
     ORIGENES = (
         ('compra_b2c', 'Compra B2C'),
@@ -126,8 +162,62 @@ class IntentoExamen(models.Model):
     aprobado = models.BooleanField()
     fecha_intento = models.DateTimeField(auto_now_add=True)
 
+
+class RespuestaIntento(models.Model):
+    """La opción que eligió el alumno en cada pregunta de un intento."""
+    intento = models.ForeignKey(IntentoExamen, on_delete=models.CASCADE, related_name='respuestas')
+    pregunta = models.ForeignKey(Pregunta, on_delete=models.CASCADE)
+    # Vacía si no respondió esa pregunta
+    opcion = models.ForeignKey(Opcion, on_delete=models.SET_NULL, null=True, blank=True)
+    correcta = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name = 'Respuesta'
+        verbose_name_plural = 'Respuestas'
+        constraints = [
+            models.UniqueConstraint(fields=['intento', 'pregunta'], name='respuesta_unica_por_pregunta'),
+        ]
+
+
 class Certificado(models.Model):
+    # Sin letras ni números que se confundan entre sí (O y 0, I y 1)
+    ALFABETO_CODIGO = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    LARGO_CODIGO = 10
+
     codigo_validacion = models.CharField(max_length=100, unique=True)
     usuario = models.ForeignKey(User, on_delete=models.CASCADE, related_name='certificados')
     curso = models.ForeignKey(Curso, on_delete=models.CASCADE)
     fecha_emision = models.DateTimeField(auto_now_add=True)
+    # Datos tal como estaban al emitirlo: si después cambian el nombre del
+    # alumno o del curso, el certificado no cambia.
+    nombre_completo = models.CharField(max_length=300, blank=True)
+    dni = models.CharField('DNI', max_length=8, blank=True)
+    curso_titulo = models.CharField(max_length=200, blank=True)
+    nota = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['usuario', 'curso'], name='un_certificado_por_curso'),
+        ]
+
+    def __str__(self):
+        return f"{self.codigo_validacion} - {self.nombre_completo} - {self.curso_titulo}"
+
+    @classmethod
+    def normalizar_codigo(cls, codigo):
+        """Mayúsculas y solo letras y números: acepta el código copiado con espacios o guiones."""
+        return re.sub(r'[^A-Z0-9]', '', (codigo or '').upper())
+
+    @classmethod
+    def generar_codigo(cls):
+        while True:
+            codigo = ''.join(secrets.choice(cls.ALFABETO_CODIGO) for _ in range(cls.LARGO_CODIGO))
+            if not cls.objects.filter(codigo_validacion=codigo).exists():
+                return codigo
+
+    @property
+    def dni_parcial(self):
+        """DNI con los primeros números ocultos, para mostrar en público."""
+        if not self.dni:
+            return ''
+        return '*' * (len(self.dni) - 3) + self.dni[-3:]

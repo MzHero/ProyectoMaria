@@ -1,19 +1,22 @@
-import json
 import mercadopago
 from django.conf import settings
-from django.shortcuts import render, redirect, get_object_or_404
-from django.contrib.auth.decorators import login_required
-from django.views.decorators.csrf import csrf_exempt
-from django.http import HttpResponse, JsonResponse
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.core.mail import send_mail
-from django.template.loader import render_to_string
-from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
-from django.utils.encoding import force_bytes, force_str
-from django.contrib.auth.tokens import default_token_generator
-import uuid
-from .models import Curso, Inscripcion, Examen, Pregunta, Opcion, IntentoExamen, Certificado
+from django.db import transaction
+from django.db.models import Prefetch
+from django.http import Http404, HttpResponse, JsonResponse
+from django.shortcuts import render, redirect, get_object_or_404
+from django.urls import reverse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
+from .certificados import generar_pdf, nombre_de_archivo
+from .models import (
+    Curso, Inscripcion, Examen, Leccion, Pregunta, Opcion, IntentoExamen, Certificado,
+    CodigoB2B, PerfilUsuario, ProgresoLeccion, RespuestaIntento,
+)
+from .servicios import aprobo_el_examen, emitir_certificado, lecciones_del_curso, progreso_del_curso
 
 
 # ==========================================
@@ -22,7 +25,7 @@ from .models import Curso, Inscripcion, Examen, Pregunta, Opcion, IntentoExamen,
 @login_required
 def canjear_codigo(request):
     if request.method == 'POST':
-        codigo_ingresado = request.POST.get('codigo', '').strip()
+        codigo_ingresado = CodigoB2B.normalizar(request.POST.get('codigo'))
         
         try:
             codigo_obj = CodigoB2B.objects.get(codigo=codigo_ingresado, activo=True)
@@ -70,8 +73,14 @@ def canjear_codigo(request):
 # ==========================================
 @login_required
 def mis_cursos(request):
-    # Obtiene las inscripciones del usuario logueado
-    inscripciones = Inscripcion.objects.filter(usuario=request.user)
+    inscripciones = list(
+        Inscripcion.objects.filter(usuario=request.user).select_related('curso')
+    )
+    certificados = {c.curso_id: c for c in Certificado.objects.filter(usuario=request.user)}
+    for inscripcion in inscripciones:
+        # Datos extra para la plantilla: inscripcion.progreso e inscripcion.certificado
+        inscripcion.progreso = progreso_del_curso(request.user, inscripcion.curso)
+        inscripcion.certificado = certificados.get(inscripcion.curso_id)
     return render(request, 'capacitaciones/mis_cursos.html', {'inscripciones': inscripciones})
 
 
@@ -198,84 +207,97 @@ def detalle_curso(request, curso_id):
     curso = get_object_or_404(Curso, id=curso_id)
     return render(request, 'capacitaciones/detalle_curso.html', {'curso': curso})
 
-# 1. VISTA DE REGISTRO
-def registro(request):
-    if request.method == 'POST':
-        username = request.POST.get('username').strip()
-        email = request.POST.get('email').strip()
-        password = request.POST.get('password')
-
-        # Validar si el usuario o email ya existen
-        if User.objects.filter(username=username).exists():
-            messages.error(request, "El nombre de usuario ya está registrado.")
-            return render(request, 'capacitaciones/registro.html')
-
-        if User.objects.filter(email=email).exists():
-            messages.error(request, "El correo electrónico ya está registrado.")
-            return render(request, 'capacitaciones/registro.html')
-
-        # Crear el usuario inactivo
-        user = User.objects.create_user(username=username, email=email, password=password)
-        user.is_active = False  # No podrá loguearse hasta verificar email
-        user.save()
-
-        # Crear también su PerfilUsuario (si lo utilizas)
-        PerfilUsuario.objects.get_or_create(user=user)
-
-        # Generar Token y Enlace de Verificación
-        uid = urlsafe_base64_encode(force_bytes(user.pk))
-        token = default_token_generator.make_token(user)
-        domain = request.build_absolute_uri('/')[:-1]
-        link_activacion = f"{domain}/activar/{uid}/{token}/"
-
-        # Contenido del correo
-        asunto = "Confirma tu cuenta - Academia S&H"
-        mensaje = f"Hola {username},\n\nGracias por registrarte. Para activar tu cuenta, haz clic en el siguiente enlace:\n{link_activacion}\n\nSi no solicitaste este registro, ignora este mensaje."
-
-        try:
-            send_mail(asunto, mensaje, settings.DEFAULT_FROM_EMAIL, [email])
-            messages.success(request, "¡Registro casi listo! Te hemos enviado un correo de confirmación. Revisa tu bandeja de entrada o Spam.")
-            return redirect('login')
-        except Exception as e:
-            messages.error(request, "Ocurrió un error al enviar el correo de activación. Inténtalo más tarde.")
-
-    return render(request, 'capacitaciones/registro.html')
+def _inscripto(usuario, curso):
+    return Inscripcion.objects.filter(usuario=usuario, curso=curso).exists()
 
 
-# 2. VISTA DE ACTIVACIÓN DE CUENTA
-def activar_cuenta(request, uidb64, token):
-    try:
-        uid = force_str(urlsafe_base64_decode(uidb64))
-        user = User.objects.get(pk=uid)
-    except (TypeError, ValueError, OverflowError, User.DoesNotExist):
-        user = None
+def _quiere_json(request):
+    """True si el pedido viene de JavaScript con Accept: application/json."""
+    return 'application/json' in request.headers.get('Accept', '')
 
-    if user is not None and default_token_generator.check_token(user, token):
-        user.is_active = True
-        user.save()
-        messages.success(request, "¡Tu cuenta ha sido activada con éxito! Ya puedes iniciar sesión.")
-        return redirect('login')
-    else:
-        messages.error(request, "El enlace de activación es inválido o ha expirado.")
-        return redirect('home')
 
+# ==========================================
+# AULA VIRTUAL
+# ==========================================
 @login_required
 def ver_curso(request, curso_id):
     curso = get_object_or_404(Curso, id=curso_id)
 
-    # Validar inscripción
-    if not Inscripcion.objects.filter(usuario=request.user, curso=curso).exists():
+    if not _inscripto(request.user, curso):
         messages.error(request, "Debes estar inscripto para ver las clases.")
         return redirect('mis_cursos')
 
-    lecciones = curso.lecciones.order_by('orden')
-    leccion_principal = lecciones.first()  # Primera lección para reproducir
+    lecciones = lecciones_del_curso(curso)
+    progreso = progreso_del_curso(request.user, curso, lecciones)
+
+    # La clase elegida con ?leccion=<id>; si no, la primera sin completar
+    leccion_actual = None
+    leccion_pedida = request.GET.get('leccion', '')
+    if leccion_pedida.isdigit():
+        leccion_actual = next((l for l in lecciones if l.id == int(leccion_pedida)), None)
+    if leccion_actual is None:
+        leccion_actual = next((l for l in lecciones if l.id not in progreso['ids_completadas']), None)
+    if leccion_actual is None and lecciones:
+        leccion_actual = lecciones[0]
+
+    anterior = siguiente = None
+    if leccion_actual is not None:
+        posicion = lecciones.index(leccion_actual)
+        anterior = lecciones[posicion - 1] if posicion > 0 else None
+        siguiente = lecciones[posicion + 1] if posicion + 1 < len(lecciones) else None
+
+    examen = Examen.objects.filter(curso=curso).first()
+    examen_aprobado = examen is not None and aprobo_el_examen(request.user, examen)
 
     return render(request, 'capacitaciones/ver_curso.html', {
         'curso': curso,
         'lecciones': lecciones,
-        'leccion_principal': leccion_principal
+        # Se mantiene el nombre leccion_principal porque la plantilla actual lo usa
+        'leccion_principal': leccion_actual,
+        'leccion_anterior': anterior,
+        'leccion_siguiente': siguiente,
+        'lecciones_completadas': progreso['ids_completadas'],
+        'progreso': progreso,
+        'examen_habilitado': examen is not None and progreso['completo'] and not examen_aprobado,
+        'examen_aprobado': examen_aprobado,
+        'certificado': Certificado.objects.filter(usuario=request.user, curso=curso).first(),
     })
+
+
+@login_required
+@require_POST
+def completar_leccion(request, curso_id, leccion_id):
+    curso = get_object_or_404(Curso, id=curso_id)
+    leccion = get_object_or_404(Leccion, id=leccion_id, curso=curso)
+
+    if not _inscripto(request.user, curso):
+        if _quiere_json(request):
+            return JsonResponse({'error': 'No estás inscripto en este curso.'}, status=403)
+        messages.error(request, "Debes estar inscripto para ver las clases.")
+        return redirect('mis_cursos')
+
+    ProgresoLeccion.objects.get_or_create(usuario=request.user, leccion=leccion)
+
+    lecciones = lecciones_del_curso(curso)
+    progreso = progreso_del_curso(request.user, curso, lecciones)
+    examen = Examen.objects.filter(curso=curso).first()
+    examen_habilitado = (
+        examen is not None and progreso['completo'] and not aprobo_el_examen(request.user, examen)
+    )
+
+    if _quiere_json(request):
+        return JsonResponse({
+            'completadas': progreso['completadas'],
+            'total': progreso['total'],
+            'porcentaje': progreso['porcentaje'],
+            'curso_completo': progreso['completo'],
+            'examen_habilitado': examen_habilitado,
+        })
+
+    # Desde un formulario común: pasa a la clase siguiente, si hay
+    posicion = lecciones.index(leccion)
+    destino = lecciones[posicion + 1] if posicion + 1 < len(lecciones) else leccion
+    return redirect(f"{reverse('ver_curso', args=[curso.id])}?leccion={destino.id}")
 
 
 @login_required
@@ -283,64 +305,67 @@ def tomar_examen(request, curso_id):
     curso = get_object_or_404(Curso, id=curso_id)
 
     # 1. Validar inscripción
-    if not Inscripcion.objects.filter(usuario=request.user, curso=curso).exists():
+    if not _inscripto(request.user, curso):
         messages.error(request, "Debes estar inscripto para rendir la evaluación.")
         return redirect('mis_cursos')
 
     # 2. Obtener examen
-    try:
-        examen = curso.examen
-    except Examen.DoesNotExist:
+    examen = Examen.objects.filter(curso=curso).first()
+    if examen is None:
         messages.warning(request, "Este curso aún no tiene un examen habilitado.")
         return redirect('ver_curso', curso_id=curso.id)
 
-    # 3. Validar límite de intentos
+    # 3. Una vez aprobado, no se vuelve a rendir
+    if aprobo_el_examen(request.user, examen):
+        messages.info(request, "Ya aprobaste esta evaluación. Tu certificado está en Mis cursos.")
+        return redirect('mis_cursos')
+
+    # 4. Hay que completar todas las clases. Se controla acá, no solo en la página.
+    if not progreso_del_curso(request.user, curso)['completo']:
+        messages.warning(request, "Completá todas las clases antes de rendir la evaluación.")
+        return redirect('ver_curso', curso_id=curso.id)
+
+    # 5. Sin preguntas no hay evaluación
+    preguntas = Pregunta.objects.filter(curso=curso)
+    total_preguntas = preguntas.count()
+    if total_preguntas == 0:
+        messages.error(request, "La evaluación todavía no tiene preguntas cargadas.")
+        return redirect('ver_curso', curso_id=curso.id)
+
+    # 6. Validar límite de intentos
     intentos_realizados = IntentoExamen.objects.filter(usuario=request.user, examen=examen).count()
     if intentos_realizados >= examen.limite_intentos:
         messages.error(request, f"Has alcanzado el límite máximo de {examen.limite_intentos} intentos para este examen.")
         return redirect('mis_cursos')
 
-    # CORREGIDO: Se busca Pregunta por curso y se precargan las opciones
-    preguntas = Pregunta.objects.filter(curso=curso)
-
-    # 4. Procesar respuestas
+    # 7. Corregir y guardar las respuestas
     if request.method == 'POST':
-        total_preguntas = preguntas.count()
-        if total_preguntas == 0:
-            messages.error(request, "El examen no contiene preguntas activas.")
-            return redirect('ver_curso', curso_id=curso.id)
+        respuestas = []
+        for pregunta in preguntas.prefetch_related('opciones'):
+            opcion_id = request.POST.get(f'pregunta_{pregunta.id}', '')
+            opcion = None
+            if opcion_id.isdigit():
+                # Solo cuenta si la opción es de esta pregunta
+                opcion = next((o for o in pregunta.opciones.all() if o.id == int(opcion_id)), None)
+            respuestas.append((pregunta, opcion, bool(opcion and opcion.es_correcta)))
 
-        respuestas_correctas = 0
-        for pregunta in preguntas:
-            opcion_id = request.POST.get(f'pregunta_{pregunta.id}')
-            if opcion_id:
-                try:
-                    # CORREGIDO: Se utiliza la clase Opcion en lugar de OpcionRespuesta
-                    opcion = Opcion.objects.get(id=int(opcion_id), pregunta=pregunta)
-                    if opcion.es_correcta:
-                        respuestas_correctas += 1
-                except Opcion.DoesNotExist:
-                    pass
-
-        # Calcular porcentaje (0 - 100)
-        nota_obtenida = int((respuestas_correctas / total_preguntas) * 100)
+        respuestas_correctas = sum(1 for _, _, correcta in respuestas if correcta)
+        nota_obtenida = respuestas_correctas * 100 // total_preguntas
         aprobado = nota_obtenida >= examen.nota_minima_aprobacion
 
-        # Registrar intento
-        IntentoExamen.objects.create(
-            usuario=request.user,
-            examen=examen,
-            nota_obtenida=nota_obtenida,
-            aprobado=aprobado
-        )
-
-        # Generar certificado si aprobó y no tenía uno previo
-        if aprobado and not Certificado.objects.filter(usuario=request.user, curso=curso).exists():
-            Certificado.objects.create(
-                codigo_validacion=str(uuid.uuid4())[:12].upper(),
+        with transaction.atomic():
+            intento = IntentoExamen.objects.create(
                 usuario=request.user,
-                curso=curso
+                examen=examen,
+                nota_obtenida=nota_obtenida,
+                aprobado=aprobado,
             )
+            RespuestaIntento.objects.bulk_create([
+                RespuestaIntento(intento=intento, pregunta=pregunta, opcion=opcion, correcta=correcta)
+                for pregunta, opcion, correcta in respuestas
+            ])
+
+        certificado = emitir_certificado(request.user, curso, nota_obtenida) if aprobado else None
 
         return render(request, 'capacitaciones/resultado_examen.html', {
             'curso': curso,
@@ -349,12 +374,60 @@ def tomar_examen(request, curso_id):
             'aprobado': aprobado,
             'correctas': respuestas_correctas,
             'total': total_preguntas,
-            'intentos_restantes': examen.limite_intentos - (intentos_realizados + 1)
+            'intentos_restantes': examen.limite_intentos - (intentos_realizados + 1),
+            'certificado': certificado,
         })
 
+    # Preguntas y opciones en un orden distinto en cada intento
+    preguntas_mezcladas = preguntas.order_by('?').prefetch_related(
+        Prefetch('opciones', queryset=Opcion.objects.order_by('?'))
+    )
     return render(request, 'capacitaciones/examen.html', {
         'curso': curso,
         'examen': examen,
-        'preguntas': preguntas,
-        'intentos_restantes': examen.limite_intentos - intentos_realizados
+        'preguntas': preguntas_mezcladas,
+        'intentos_restantes': examen.limite_intentos - intentos_realizados,
+    })
+
+
+# ==========================================
+# CERTIFICADOS
+# ==========================================
+@login_required
+def descargar_certificado(request, codigo):
+    certificado = get_object_or_404(
+        Certificado, codigo_validacion=Certificado.normalizar_codigo(codigo)
+    )
+    # Solo lo descarga su dueño o el staff. Para el resto, es como si no existiera.
+    if certificado.usuario_id != request.user.id and not request.user.is_staff:
+        raise Http404
+
+    url_validacion = request.build_absolute_uri(
+        reverse('validar_certificado', args=[certificado.codigo_validacion])
+    )
+    respuesta = HttpResponse(generar_pdf(certificado, url_validacion), content_type='application/pdf')
+    respuesta['Content-Disposition'] = f'attachment; filename="{nombre_de_archivo(certificado)}"'
+    return respuesta
+
+
+def validar_certificado(request, codigo):
+    """Página pública: cualquiera puede comprobar si un certificado es auténtico."""
+    codigo = Certificado.normalizar_codigo(codigo)
+    certificado = Certificado.objects.filter(codigo_validacion=codigo).first()
+    return render(request, 'capacitaciones/validar_certificado.html', {
+        'codigo': codigo,
+        'certificado': certificado,
+        'buscado': True,
+    }, status=200 if certificado else 404)
+
+
+def buscar_certificado(request):
+    """Formulario para escribir un código a mano."""
+    codigo = Certificado.normalizar_codigo(request.GET.get('codigo'))
+    if codigo:
+        return redirect('validar_certificado', codigo=codigo)
+    return render(request, 'capacitaciones/validar_certificado.html', {
+        'codigo': '',
+        'certificado': None,
+        'buscado': False,
     })

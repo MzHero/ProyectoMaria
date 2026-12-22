@@ -1,0 +1,8 @@
+# Dependencias directas del proyecto. Instalar con:
+#   pip install -r requirements.txt
+Django==6.1.4
+django-allauth==65.23.2
+fpdf2==2.9.0
+mercadopago==3.7.0
+python-dotenv==1.2.4
+segno==1.6.6

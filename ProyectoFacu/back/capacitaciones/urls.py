@@ -1,5 +1,6 @@
 from django.urls import path
 from django.contrib.auth import views as auth_views
+from django.views.generic import RedirectView
 from . import views
 
 urlpatterns = [
@@ -22,14 +23,20 @@ urlpatterns = [
     path('canjear/', views.canjear_codigo, name='canjear_codigo'),
     path('mis-cursos/', views.mis_cursos, name='mis_cursos'),
 
-    # 4. Autenticación y Registro de Usuarios
-    path('login/', auth_views.LoginView.as_view(template_name='capacitaciones/login.html'), name='login'),
+    # 4. Autenticación: la maneja django-allauth en /cuenta/ (ver lms_project/urls.py).
+    # Estos nombres se mantienen para no romper las plantillas que los usan.
+    path('login/', RedirectView.as_view(pattern_name='account_login', query_string=True), name='login'),
+    path('registro/', RedirectView.as_view(pattern_name='account_signup', query_string=True), name='registro'),
     path('logout/', auth_views.LogoutView.as_view(next_page='home'), name='logout'),
-    path('registro/', views.registro, name='registro'),
-    path('activar/<uidb64>/<token>/', views.activar_cuenta, name='activar_cuenta'),
 
 
     # Aula Virtual y Evaluaciones
     path('curso/<int:curso_id>/aula/', views.ver_curso, name='ver_curso'),
+    path('curso/<int:curso_id>/leccion/<int:leccion_id>/completar/', views.completar_leccion, name='completar_leccion'),
     path('curso/<int:curso_id>/examen/', views.tomar_examen, name='tomar_examen'),
+
+    # Certificados
+    path('certificado/<str:codigo>/descargar/', views.descargar_certificado, name='descargar_certificado'),
+    path('certificado/<str:codigo>/', views.validar_certificado, name='validar_certificado'),
+    path('validar/', views.buscar_certificado, name='buscar_certificado'),
 ]

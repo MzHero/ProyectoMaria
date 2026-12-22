@@ -1,9 +1,31 @@
-¡Pago Exitoso!
-    
+{% extends 'capacitaciones/base.html' %}
 
+{% block content %}
+<section class="py-5">
+    <div class="container">
+        <div class="row justify-content-center">
+            <div class="col-md-8 col-lg-6">
+                <div class="card shadow-lg border-0 rounded-4 text-center p-4">
+                    <div class="card-body">
+                        <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-success-subtle text-success fs-1 fw-bold mb-3" style="width: 80px; height: 80px;">&#10003;</div>
 
-    
-        
-            ¡Gracias por tu compra!
-            Tu pago ha sido procesado correctamente por Mercado Pago. Tu inscripción ya está activa.
-            Ir a Mis Cursos
+                        <h2 class="fw-bold mb-2">¡Recibimos tu pago!</h2>
+
+                        {% if inscripcion_activa %}
+                            <p class="text-muted mb-4">Tu inscripción ya está activa. Podés empezar a cursar cuando quieras.</p>
+                        {% else %}
+                            <p class="text-muted mb-1">Mercado Pago nos informó el pago y estamos confirmando tu inscripción.</p>
+                            <p class="text-muted small mb-4">Puede tardar unos minutos. Apenas se confirme, el curso aparece en <strong>Mis Cursos</strong>.</p>
+                        {% endif %}
+
+                        <div class="d-grid gap-2">
+                            <a href="{% url 'mis_cursos' %}" class="btn btn-success btn-lg fw-semibold">Ir a Mis Cursos</a>
+                            <a href="{% url 'catalogo_cursos' %}" class="btn btn-outline-secondary">Ver el catálogo</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

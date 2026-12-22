@@ -1,9 +1,25 @@
-Pago No Completado
-    
+{% extends 'capacitaciones/base.html' %}
 
+{% block content %}
+<section class="py-5">
+    <div class="container">
+        <div class="row justify-content-center">
+            <div class="col-md-8 col-lg-6">
+                <div class="card shadow-lg border-0 rounded-4 text-center p-4">
+                    <div class="card-body">
+                        <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-danger-subtle text-danger fs-1 fw-bold mb-3" style="width: 80px; height: 80px;">&#10005;</div>
 
-    
-        
-            No se pudo procesar el pago
-            Ocurrió un inconveniente con la transacción. Por favor, intenta nuevamente con otro medio de pago.
-            Volver al Catálogo
+                        <h2 class="fw-bold mb-2">No se pudo procesar el pago</h2>
+                        <p class="text-muted mb-4">Ocurrió un inconveniente con la transacción y no se realizó ningún cobro. Podés intentarlo de nuevo con otro medio de pago.</p>
+
+                        <div class="d-grid gap-2">
+                            <a href="{% url 'catalogo_cursos' %}" class="btn btn-primary btn-lg fw-semibold">Volver al catálogo</a>
+                            <a href="{% url 'mis_cursos' %}" class="btn btn-outline-secondary">Ir a Mis Cursos</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends 'capacitaciones/base.html' %}
+
+{% block content %}
+<section class="py-5">
+    <div class="container">
+        <div class="row justify-content-center">
+            <div class="col-md-8 col-lg-6">
+                <div class="card shadow-lg border-0 rounded-4 text-center p-4">
+                    <div class="card-body">
+                        <div class="d-inline-flex align-items-center justify-content-center rounded-circle bg-warning-subtle text-warning-emphasis fs-1 fw-bold mb-3" style="width: 80px; height: 80px;">&#8230;</div>
+
+                        <h2 class="fw-bold mb-2">Tu pago está pendiente</h2>
+                        <p class="text-muted mb-1">Mercado Pago todavía está esperando la acreditación del pago.</p>
+                        <p class="text-muted small mb-4">No hace falta que vuelvas a pagar. Cuando se confirme, el curso aparece en <strong>Mis Cursos</strong>.</p>
+
+                        <div class="d-grid gap-2">
+                            <a href="{% url 'mis_cursos' %}" class="btn btn-primary btn-lg fw-semibold">Ir a Mis Cursos</a>
+                            <a href="{% url 'catalogo_cursos' %}" class="btn btn-outline-secondary">Ver el catálogo</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}
